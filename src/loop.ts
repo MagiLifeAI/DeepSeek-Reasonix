@@ -10,6 +10,7 @@ import {
 } from "./mcp/registry.js";
 
 import { ContextManager } from "./context-manager.js";
+import { isDeferredToolCallError } from "./core/deferred-tool-call.js";
 import { InflightSet } from "./core/inflight.js";
 import { t } from "./i18n/index.js";
 import { formatLoopError, is5xxError, probeDeepSeekReachable } from "./loop/errors.js";
@@ -454,6 +455,9 @@ export class CacheFirstLoop {
         signal,
         maxResultTokens: DEFAULT_MAX_RESULT_TOKENS,
         confirmationGate: this.confirmationGate,
+        toolCallId: this.inflightIdFor(call),
+        toolName: name,
+        toolArgsRaw: args,
       });
 
       const postReport = await runHooks({
@@ -565,6 +569,14 @@ export class CacheFirstLoop {
   }
 
   async *step(userInput: string): AsyncGenerator<LoopEvent> {
+    yield* this.stepInternal(userInput);
+  }
+
+  async *continueAfterToolResult(): AsyncGenerator<LoopEvent> {
+    yield* this.stepInternal(null);
+  }
+
+  private async *stepInternal(userInput: string | null): AsyncGenerator<LoopEvent> {
     // Reset per-turn flags.
     this._steerConsumed = false;
 
@@ -647,7 +659,9 @@ export class CacheFirstLoop {
     // when the user navigates away before the model responds). A failed
     // first round-trip still leaves the message in the log; the user can
     // /retry without re-typing.
-    this.appendAndPersist({ role: "user", content: userInput });
+    if (userInput !== null) {
+      this.appendAndPersist({ role: "user", content: userInput });
+    }
     let pendingUser: string | null = null;
     const toolSpecs = this.prefix.tools();
 
@@ -896,6 +910,7 @@ export class CacheFirstLoop {
                   content: "",
                   toolName: cur.function.name,
                   toolCallArgsChars: (cur.function.arguments ?? "").length,
+                  toolCallArgsDelta: d.argumentsDelta ?? "",
                   toolCallIndex: d.index,
                   toolCallReadyCount: readyIndices.size,
                 };
@@ -1200,6 +1215,18 @@ export class CacheFirstLoop {
             postWarnings = s.value.postWarnings;
             result = s.value.result;
           } else {
+            if (isDeferredToolCallError(s.reason)) {
+              yield {
+                turn: this._turn,
+                role: "deferred_tool",
+                content: "",
+                toolName: s.reason.toolName,
+                toolArgs: s.reason.toolArgs,
+                callId: s.reason.toolCallId,
+                deferredPayload: s.reason.payload,
+              };
+              return;
+            }
             const err = s.reason instanceof Error ? s.reason : new Error(String(s.reason));
             result = JSON.stringify({ error: `${err.name}: ${err.message}` });
           }

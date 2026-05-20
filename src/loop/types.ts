@@ -8,6 +8,7 @@ export type EventRole =
   | "tool_call_delta"
   /** Pre-dispatch ping so the TUI can show a spinner during long tool awaits. */
   | "tool_start"
+  | "deferred_tool"
   | "tool"
   | "done"
   | "error"
@@ -27,12 +28,15 @@ export interface LoopEvent {
   toolArgs?: string;
   /** Cumulative arguments-string length for `role === "tool_call_delta"`. */
   toolCallArgsChars?: number;
+  /** Raw arguments-string delta for `role === "tool_call_delta"`; embedders may stream semantic previews from this without waiting for tool_start. */
+  toolCallArgsDelta?: string;
   /** Zero-based index of the tool call this delta belongs to (multi-tool progress). */
   toolCallIndex?: number;
   /** Count of tool calls whose args have parsed as valid JSON (UI progress, not dispatch gate). */
   toolCallReadyCount?: number;
   /** Stable id for tool_start / tool pairs — also the inflight-set key. UI uses this as the card id so it can derive `running` from `loop.inflight.has(callId)` instead of trusting end-event delivery. */
   callId?: string;
+  deferredPayload?: unknown;
   stats?: TurnStats;
   repair?: RepairReport;
   error?: string;

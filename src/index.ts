@@ -12,6 +12,10 @@ export {
   stripHallucinatedToolMarkup,
 } from "./loop.js";
 export {
+  DeferredToolCallError,
+  isDeferredToolCallError,
+} from "./core/deferred-tool-call.js";
+export {
   AT_MENTION_PATTERN,
   AT_PICKER_PREFIX,
   DEFAULT_AT_DIR_MAX_ENTRIES,

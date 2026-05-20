@@ -1,3 +1,4 @@
+import { isDeferredToolCallError } from "./core/deferred-tool-call.js";
 import type { PauseGate } from "./core/pause-gate.js";
 import { truncateForModel, truncateForModelByTokens } from "./mcp/registry.js";
 import { analyzeSchema, flattenSchema, nestArguments } from "./repair/flatten.js";
@@ -7,6 +8,12 @@ export interface ToolCallContext {
   signal?: AbortSignal;
   /** Inject a mock PauseGate for tests. When absent, tools use the singleton. */
   confirmationGate?: PauseGate;
+  /** Stable model-provider tool call id for durable host integrations. */
+  toolCallId?: string;
+  /** Tool name being dispatched. */
+  toolName?: string;
+  /** Raw tool arguments string as emitted by the model. */
+  toolArgsRaw?: string;
 }
 
 export interface ToolDefinition<A = any, R = any> {
@@ -173,6 +180,9 @@ export class ToolRegistry {
       maxResultTokens?: number;
       /** Inject a mock PauseGate for tests. */
       confirmationGate?: PauseGate;
+      toolCallId?: string;
+      toolName?: string;
+      toolArgsRaw?: string;
     } = {},
   ): Promise<string> {
     const tool = this._tools.get(name);
@@ -270,6 +280,9 @@ export class ToolRegistry {
       const result = await tool.fn(args, {
         signal: opts.signal,
         confirmationGate: opts.confirmationGate,
+        toolCallId: opts.toolCallId,
+        toolName: opts.toolName ?? name,
+        toolArgsRaw: opts.toolArgsRaw,
       });
       const str = typeof result === "string" ? result : JSON.stringify(result);
       // Pre-clip at dispatch so a single fat result can't balloon the
@@ -290,6 +303,7 @@ export class ToolRegistry {
       }
       finalResult = clipped;
     } catch (err) {
+      if (isDeferredToolCallError(err)) throw err;
       const e = err as Error & { toToolResult?: () => unknown };
       // Errors may opt into a richer tool-result shape by implementing
       // `toToolResult()`. Used by `PlanProposedError` to smuggle the

@@ -1418,6 +1418,55 @@ describe("CacheFirstLoop (streaming) — tool_call_delta emission", () => {
     expect(deltas[deltas.length - 1]!.chars).toBeGreaterThan(deltas[0]!.chars!);
   });
 
+  it("yields raw tool argument deltas so embedders can stream semantic previews", async () => {
+    const client = new DeepSeekClient({
+      apiKey: "sk-test",
+      fetch: (async (_url: any, _init: any) => {
+        const frames = [
+          `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: "c1", function: {} }] } }] })}\n\n`,
+          `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, function: { name: "submit_plan", arguments: '{"plan":"A' } }] } }] })}\n\n`,
+          `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: 'B"}' } }] } }] })}\n\n`,
+          `data: ${JSON.stringify({ choices: [{ finish_reason: "tool_calls", delta: {} }] })}\n\n`,
+          "data: [DONE]\n\n",
+        ];
+        const body = new ReadableStream({
+          start(ctrl) {
+            for (const f of frames) ctrl.enqueue(new TextEncoder().encode(f));
+            ctrl.close();
+          },
+        });
+        return new Response(body, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      }) as unknown as typeof fetch,
+    });
+
+    const tools = new ToolRegistry();
+    tools.register({
+      name: "submit_plan",
+      parameters: { type: "object", properties: {}, required: [] },
+      fn: () => "ok",
+    });
+    const loop = new CacheFirstLoop({
+      client,
+      prefix: new ImmutablePrefix({ system: "s", toolSpecs: tools.specs() }),
+      tools,
+      stream: true,
+      maxToolIters: 1,
+    });
+
+    const argsDeltas: string[] = [];
+    for await (const ev of loop.step("plan")) {
+      if (ev.role === "tool_call_delta" && ev.toolCallArgsDelta) {
+        argsDeltas.push(ev.toolCallArgsDelta);
+      }
+      if (ev.role === "tool_start") break;
+    }
+
+    expect(argsDeltas.join("")).toBe('{"plan":"AB"}');
+  });
+
   it("yields reasoning before content when a chunk carries both fields", async () => {
     const client = new DeepSeekClient({
       apiKey: "sk-test",

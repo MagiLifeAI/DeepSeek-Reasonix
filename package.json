@@ -3,9 +3,7 @@
   "version": "0.47.2",
   "description": "DeepSeek-native coding agent: cache-first loop, flash-first cost control, tool-call repair.",
   "type": "module",
-  "bin": {
-    "reasonix": "dist/cli/index.js"
-  },
+  "bin": "dist/cli/index.js",
   "main": "./dist/index.js",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -24,7 +22,9 @@
     "README.md",
     "LICENSE"
   ],
-  "workspaces": ["packages/*"],
+  "workspaces": [
+    "packages/*"
+  ],
   "scripts": {
     "build": "tsup && node scripts/copy-dashboard-vendor-css.mjs",
     "dev": "tsx src/cli/index.ts",
