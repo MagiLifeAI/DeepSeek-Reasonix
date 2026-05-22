@@ -15,6 +15,7 @@ export interface ForceSummaryContext {
   buildMessages: () => ChatMessage[];
   appendAndPersist: (msg: ChatMessage) => void;
   recordStats: (model: string, usage: Usage) => TurnStats;
+  sessionName: string | null;
   turn: number;
 }
 
@@ -46,6 +47,14 @@ export async function* forceSummaryAfterIterLimit(
       signal: ctx.signal,
       thinking: thinkingModeForModel(summaryModel),
       reasoningEffort: summaryEffort,
+      trace: {
+        phase: "forced_summary",
+        metadata: {
+          reason: opts.reason,
+          sessionName: ctx.sessionName ?? undefined,
+          turn: ctx.turn,
+        },
+      },
     });
     const rawContent = resp.content?.trim() ?? "";
     const cleaned = stripHallucinatedToolMarkup(rawContent);

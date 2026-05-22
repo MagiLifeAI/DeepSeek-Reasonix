@@ -832,6 +832,10 @@ export class CacheFirstLoop {
             signal,
             thinking: thinkingModeForModel(callModel),
             reasoningEffort: this.reasoningEffort,
+            trace: {
+              phase: "main",
+              metadata: { sessionName: this.sessionName ?? undefined, turn: this._turn },
+            },
           })) {
             // DeepSeek transition chunks carry both reasoning_content and
             // content; emit reasoning first so consumers can merge
@@ -941,6 +945,10 @@ export class CacheFirstLoop {
             signal,
             thinking: thinkingModeForModel(callModel),
             reasoningEffort: this.reasoningEffort,
+            trace: {
+              phase: "main",
+              metadata: { sessionName: this.sessionName ?? undefined, turn: this._turn },
+            },
           });
           assistantContent = resp.content;
           reasoningContent = resp.reasoningContent ?? "";
@@ -1265,6 +1273,7 @@ export class CacheFirstLoop {
       buildMessages: () => this.buildMessages(null),
       appendAndPersist: (m) => this.appendAndPersist(m),
       recordStats: (model, usage) => this.stats.record(this._turn, model, usage),
+      sessionName: this.sessionName,
       turn: this._turn,
     };
   }

@@ -48,6 +48,13 @@ export interface RawUsage {
   prompt_cache_miss_tokens?: number;
 }
 
+export type ModelRequestPhase = "main" | "semantic_fold" | "forced_summary";
+
+export interface ChatRequestTrace {
+  phase?: ModelRequestPhase;
+  metadata?: Record<string, string | number | boolean | undefined>;
+}
+
 export interface ChatRequestOptions {
   model: string;
   messages: ChatMessage[];
@@ -60,4 +67,5 @@ export interface ChatRequestOptions {
   responseFormat?: { type: "json_object" | "text" };
   thinking?: "enabled" | "disabled";
   reasoningEffort?: "high" | "max";
+  trace?: ChatRequestTrace;
 }

@@ -330,6 +330,14 @@ export class ContextManager {
           signal: foldCtrl.signal,
           thinking: thinkingModeForModel(summaryModel),
           reasoningEffort: "high",
+          trace: {
+            phase: "semantic_fold",
+            metadata: {
+              reason: "history_fold",
+              sessionName: this.deps.sessionName ?? undefined,
+              turn: this.deps.getCurrentTurn(),
+            },
+          },
         }),
         abortPromise,
         timeoutPromise,

@@ -1,5 +1,6 @@
 import { type EventSourceMessage, createParser } from "eventsource-parser";
 import { loadRateLimit } from "./config.js";
+import { startModelGenerationObservation } from "./observability/model-generation.js";
 import { type RetryOptions, fetchWithRetry } from "./retry.js";
 import type { ChatMessage, ChatRequestOptions, RawUsage, ToolCall, ToolSpec } from "./types.js";
 
@@ -225,6 +226,14 @@ export class DeepSeekClient {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), this.timeoutMs);
     const signal = opts.signal ?? ctrl.signal;
+    const payload = this.buildPayload(opts, false);
+    const observation = startModelGenerationObservation({
+      phase: opts.trace?.phase ?? "main",
+      model: opts.model,
+      payload,
+      metadata: { ...opts.trace?.metadata, stream: false },
+    });
+    let traceEnded = false;
 
     try {
       await this.waitForChatRateLimit(signal);
@@ -237,23 +246,45 @@ export class DeepSeekClient {
             Authorization: `Bearer ${this.apiKey}`,
             "Content-Type": "application/json",
           },
-          body: JSON.stringify(this.buildPayload(opts, false)),
+          body: JSON.stringify(payload),
           signal,
         },
         { ...this.retry, signal },
       );
       if (!resp.ok) {
-        throw new Error(`DeepSeek ${resp.status}: ${await resp.text()}`);
+        const errorBody = await resp.text();
+        const error = new Error(`DeepSeek ${resp.status}: ${errorBody}`);
+        observation.fail(error, {
+          output: { status: resp.status, statusText: resp.statusText, body: errorBody },
+        });
+        traceEnded = true;
+        throw error;
       }
       const data: any = await resp.json();
       const choice = data.choices?.[0]?.message ?? {};
-      return {
+      const result = {
         content: choice.content ?? "",
         reasoningContent: choice.reasoning_content ?? null,
         toolCalls: choice.tool_calls ?? [],
         usage: Usage.fromApi(data.usage),
         raw: data,
       };
+      observation.end({
+        output: {
+          content: result.content,
+          reasoningContent: result.reasoningContent ?? "",
+          toolCalls: result.toolCalls,
+          raw: result.raw,
+        },
+        usage: result.usage,
+      });
+      traceEnded = true;
+      return result;
+    } catch (err) {
+      if (!traceEnded) {
+        observation.fail(err);
+      }
+      throw err;
     } finally {
       clearTimeout(timer);
     }
@@ -263,6 +294,19 @@ export class DeepSeekClient {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), this.timeoutMs);
     const signal = opts.signal ?? ctrl.signal;
+    const payload = this.buildPayload(opts, true);
+    const observation = startModelGenerationObservation({
+      phase: opts.trace?.phase ?? "main",
+      model: opts.model,
+      payload,
+      metadata: { ...opts.trace?.metadata, stream: true },
+    });
+    let traceEnded = false;
+    let tracedContent = "";
+    let tracedReasoningContent = "";
+    let tracedUsage: Usage | null = null;
+    let tracedFinishReason: string | undefined;
+    const tracedToolCalls: Map<number, ToolCall> = new Map();
 
     let resp: Response;
     try {
@@ -280,18 +324,26 @@ export class DeepSeekClient {
             "Content-Type": "application/json",
             Accept: "text/event-stream",
           },
-          body: JSON.stringify(this.buildPayload(opts, true)),
+          body: JSON.stringify(payload),
           signal,
         },
         { ...this.retry, signal },
       );
     } catch (err) {
+      observation.fail(err);
+      traceEnded = true;
       clearTimeout(timer);
       throw err;
     }
     if (!resp.ok || !resp.body) {
+      const errorBody = await resp.text().catch(() => "");
+      const error = new Error(`DeepSeek ${resp.status}: ${errorBody}`);
+      observation.fail(error, {
+        output: { status: resp.status, statusText: resp.statusText, body: errorBody },
+      });
+      traceEnded = true;
       clearTimeout(timer);
-      throw new Error(`DeepSeek ${resp.status}: ${await resp.text().catch(() => "")}`);
+      throw error;
     }
 
     const queue: StreamChunk[] = [];
@@ -309,9 +361,11 @@ export class DeepSeekClient {
           const chunk: StreamChunk = { raw: json, finishReason };
           if (typeof delta.content === "string" && delta.content.length > 0) {
             chunk.contentDelta = delta.content;
+            tracedContent += delta.content;
           }
           if (typeof delta.reasoning_content === "string" && delta.reasoning_content.length > 0) {
             chunk.reasoningDelta = delta.reasoning_content;
+            tracedReasoningContent += delta.reasoning_content;
           }
           if (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) {
             const tc = delta.tool_calls[0];
@@ -321,10 +375,25 @@ export class DeepSeekClient {
               name: tc.function?.name,
               argumentsDelta: tc.function?.arguments,
             };
+            const current = tracedToolCalls.get(chunk.toolCallDelta.index) ?? {
+              id: chunk.toolCallDelta.id,
+              type: "function" as const,
+              function: { name: "", arguments: "" },
+            };
+            if (chunk.toolCallDelta.id) current.id = chunk.toolCallDelta.id;
+            if (chunk.toolCallDelta.name) {
+              current.function.name += chunk.toolCallDelta.name;
+            }
+            if (chunk.toolCallDelta.argumentsDelta) {
+              current.function.arguments += chunk.toolCallDelta.argumentsDelta;
+            }
+            tracedToolCalls.set(chunk.toolCallDelta.index, current);
           }
           if (json.usage) {
             chunk.usage = Usage.fromApi(json.usage);
+            tracedUsage = chunk.usage;
           }
+          if (finishReason) tracedFinishReason = finishReason;
           queue.push(chunk);
         } catch {
           /* skip malformed sse frame */
@@ -346,9 +415,42 @@ export class DeepSeekClient {
         parser.feed(decoder.decode(value, { stream: true }));
       }
       while (queue.length > 0) yield queue.shift()!;
+      observation.end({
+        output: {
+          content: tracedContent,
+          reasoningContent: tracedReasoningContent,
+          toolCalls: [...tracedToolCalls.values()],
+          finishReason: tracedFinishReason,
+        },
+        usage: tracedUsage,
+      });
+      traceEnded = true;
+    } catch (err) {
+      observation.fail(err, {
+        output: {
+          content: tracedContent,
+          reasoningContent: tracedReasoningContent,
+          toolCalls: [...tracedToolCalls.values()],
+          finishReason: tracedFinishReason,
+        },
+      });
+      traceEnded = true;
+      throw err;
     } finally {
       clearTimeout(timer);
       reader.releaseLock();
+      if (!traceEnded) {
+        observation.end({
+          output: {
+            content: tracedContent,
+            reasoningContent: tracedReasoningContent,
+            toolCalls: [...tracedToolCalls.values()],
+            finishReason: tracedFinishReason,
+          },
+          usage: tracedUsage,
+          metadata: { partial: true },
+        });
+      }
     }
   }
 }
