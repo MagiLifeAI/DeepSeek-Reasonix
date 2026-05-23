@@ -40,6 +40,8 @@ import {
   stripHallucinatedToolMarkup,
   thinkingModeForModel,
 } from "./loop/thinking.js";
+import { startStepObservation } from "./observability/step.js";
+import { startToolCallObservation } from "./observability/tool-call.js";
 import type { LoopEvent } from "./loop/types.js";
 import { AppendOnlyLog, type ImmutablePrefix, VolatileScratch } from "./memory/runtime.js";
 import {
@@ -52,7 +54,7 @@ import {
 import { type RepairReport, ToolCallRepair } from "./repair/index.js";
 import { SessionStats, type TurnStats } from "./telemetry/stats.js";
 import { ToolRegistry } from "./tools.js";
-import type { ChatMessage, ToolCall } from "./types.js";
+import type { ChatMessage, ChatRequestTrace, ToolCall } from "./types.js";
 
 const ESCALATION_MODEL = "deepseek-v4-pro";
 
@@ -91,6 +93,10 @@ export interface CacheFirstLoopOptions {
   confirmationGate?: PauseGate;
   /** Re-runs the prompt builder (applyMemoryStack / codeSystemPrompt) on /new so REASONIX.md edits take effect without a restart. Accepting a cache miss is the price. */
   rebuildSystem?: () => string;
+  /** Host-provided trace metadata copied to every model request observation. */
+  traceMetadata?: ChatRequestTrace["metadata"];
+  /** Host-provided active OTel context used as parent for every model request observation. */
+  traceContext?: ChatRequestTrace["context"];
 }
 
 export interface ReconfigurableOptions {
@@ -132,6 +138,9 @@ export class CacheFirstLoop {
   readonly resumedMessageCount: number;
 
   private readonly _rebuildSystem: (() => string) | null;
+  private readonly traceMetadata: ChatRequestTrace["metadata"];
+  private readonly traceContext: ChatRequestTrace["context"];
+  private _activeStepContext: ChatRequestTrace["context"];
 
   private _turn = 0;
   private _streamPreference: boolean;
@@ -187,6 +196,8 @@ export class CacheFirstLoop {
     this.hookCwd = opts.hookCwd ?? process.cwd();
     this.confirmationGate = opts.confirmationGate ?? defaultPauseGate;
     this._rebuildSystem = opts.rebuildSystem ?? null;
+    this.traceMetadata = opts.traceMetadata;
+    this.traceContext = opts.traceContext;
 
     this._streamPreference = opts.stream ?? true;
     this.stream = this._streamPreference;
@@ -424,6 +435,17 @@ export class CacheFirstLoop {
     const name = call.function?.name ?? "";
     const args = call.function?.arguments ?? "{}";
     const parsedArgs = safeParseToolArgs(args);
+    const callId = this.inflightIdFor(call);
+    const observation = startToolCallObservation({
+      args: parsedArgs,
+      callId,
+      context: this._activeStepContext ?? this.traceContext,
+      metadata: {
+        ...this.traceMetadata,
+        turn: this._turn,
+      },
+      toolName: name,
+    });
     this._inflight.add(this.inflightIdFor(call));
     try {
       const preReport = await runHooks({
@@ -444,10 +466,12 @@ export class CacheFirstLoop {
           blocking?.stdout ||
           "blocked by PreToolUse hook"
         ).trim();
+        const result = `[hook block] ${blocking?.hook.command ?? "<unknown>"}\n${reason}`;
+        observation.end({ output: result });
         return {
           preWarnings,
           postWarnings: [],
-          result: `[hook block] ${blocking?.hook.command ?? "<unknown>"}\n${reason}`,
+          result,
         };
       }
 
@@ -472,7 +496,21 @@ export class CacheFirstLoop {
       });
       const postWarnings = [...hookWarnings(postReport.outcomes, this._turn)];
 
+      observation.end({ output: result });
       return { preWarnings, postWarnings, result };
+    } catch (error) {
+      if (isDeferredToolCallError(error)) {
+        observation.end({
+          output: {
+            deferred: true,
+            toolCallId: error.toolCallId,
+            toolName: error.toolName,
+          },
+        });
+        throw error;
+      }
+      observation.fail(error);
+      throw error;
     } finally {
       this._inflight.delete(this.inflightIdFor(call));
     }
@@ -666,6 +704,8 @@ export class CacheFirstLoop {
     const toolSpecs = this.prefix.tools();
 
     for (let iter = 0; ; iter++) {
+      const finishStepObservation = this.activateStepObservation(iter);
+      try {
       if (signal.aborted) {
         // Esc means "stop now" — not "stop and force another 30-90s
         // reasoner call to produce a summary I didn't ask for". The
@@ -833,8 +873,13 @@ export class CacheFirstLoop {
             thinking: thinkingModeForModel(callModel),
             reasoningEffort: this.reasoningEffort,
             trace: {
+              context: this._activeStepContext ?? this.traceContext,
               phase: "main",
-              metadata: { sessionName: this.sessionName ?? undefined, turn: this._turn },
+              metadata: {
+                ...this.traceMetadata,
+                sessionName: this.sessionName ?? undefined,
+                turn: this._turn,
+              },
             },
           })) {
             // DeepSeek transition chunks carry both reasoning_content and
@@ -946,8 +991,13 @@ export class CacheFirstLoop {
             thinking: thinkingModeForModel(callModel),
             reasoningEffort: this.reasoningEffort,
             trace: {
+              context: this._activeStepContext ?? this.traceContext,
               phase: "main",
-              metadata: { sessionName: this.sessionName ?? undefined, turn: this._turn },
+              metadata: {
+                ...this.traceMetadata,
+                sessionName: this.sessionName ?? undefined,
+                turn: this._turn,
+              },
             },
           });
           assistantContent = resp.content;
@@ -1259,6 +1309,12 @@ export class CacheFirstLoop {
           };
         }
       }
+      } catch (error) {
+        finishStepObservation(error);
+        throw error;
+      } finally {
+        finishStepObservation();
+      }
     }
     // Unreachable — the for-loop above is unbounded. The model exits the
     // loop via return statements when it produces no more tool calls,
@@ -1274,7 +1330,34 @@ export class CacheFirstLoop {
       appendAndPersist: (m) => this.appendAndPersist(m),
       recordStats: (model, usage) => this.stats.record(this._turn, model, usage),
       sessionName: this.sessionName,
+      traceContext: this._activeStepContext ?? this.traceContext,
+      traceMetadata: this.traceMetadata,
       turn: this._turn,
+    };
+  }
+
+  private activateStepObservation(iteration: number) {
+    const observation = startStepObservation({
+      context: this.traceContext,
+      iteration,
+      metadata: {
+        ...this.traceMetadata,
+        sessionName: this.sessionName ?? undefined,
+      },
+      turn: this._turn,
+    });
+    let finished = false;
+    this._activeStepContext = observation.context;
+
+    return (error?: unknown) => {
+      if (finished) return;
+      finished = true;
+      if (error === undefined) {
+        observation.end();
+      } else {
+        observation.fail(error);
+      }
+      this._activeStepContext = undefined;
     };
   }
 

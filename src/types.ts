@@ -1,3 +1,5 @@
+import type { Context } from "@opentelemetry/api";
+
 export interface JSONSchema {
   type?: string;
   properties?: Record<string, JSONSchema>;
@@ -51,6 +53,7 @@ export interface RawUsage {
 export type ModelRequestPhase = "main" | "semantic_fold" | "forced_summary";
 
 export interface ChatRequestTrace {
+  context?: Context;
   phase?: ModelRequestPhase;
   metadata?: Record<string, string | number | boolean | undefined>;
 }

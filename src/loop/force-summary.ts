@@ -1,7 +1,7 @@
 import { type DeepSeekClient, Usage } from "../client.js";
 import { t } from "../i18n/index.js";
 import type { TurnStats } from "../telemetry/stats.js";
-import type { ChatMessage } from "../types.js";
+import type { ChatMessage, ChatRequestTrace } from "../types.js";
 import { errorLabelFor, reasonPrefixFor } from "./errors.js";
 import { buildAssistantMessage } from "./messages.js";
 import { stripHallucinatedToolMarkup, thinkingModeForModel } from "./thinking.js";
@@ -16,6 +16,8 @@ export interface ForceSummaryContext {
   appendAndPersist: (msg: ChatMessage) => void;
   recordStats: (model: string, usage: Usage) => TurnStats;
   sessionName: string | null;
+  traceContext?: ChatRequestTrace["context"];
+  traceMetadata?: ChatRequestTrace["metadata"];
   turn: number;
 }
 
@@ -48,8 +50,10 @@ export async function* forceSummaryAfterIterLimit(
       thinking: thinkingModeForModel(summaryModel),
       reasoningEffort: summaryEffort,
       trace: {
+        context: ctx.traceContext,
         phase: "forced_summary",
         metadata: {
+          ...ctx.traceMetadata,
           reason: opts.reason,
           sessionName: ctx.sessionName ?? undefined,
           turn: ctx.turn,

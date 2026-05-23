@@ -228,6 +228,7 @@ export class DeepSeekClient {
     const signal = opts.signal ?? ctrl.signal;
     const payload = this.buildPayload(opts, false);
     const observation = startModelGenerationObservation({
+      context: opts.trace?.context,
       phase: opts.trace?.phase ?? "main",
       model: opts.model,
       payload,
@@ -296,6 +297,7 @@ export class DeepSeekClient {
     const signal = opts.signal ?? ctrl.signal;
     const payload = this.buildPayload(opts, true);
     const observation = startModelGenerationObservation({
+      context: opts.trace?.context,
       phase: opts.trace?.phase ?? "main",
       model: opts.model,
       payload,

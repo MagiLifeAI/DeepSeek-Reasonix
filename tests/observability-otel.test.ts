@@ -1,5 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { buildModelGenerationAttributes } from "../src/observability/model-generation.js";
+import { buildStepAttributes, stepObservationName } from "../src/observability/step.js";
+import { buildToolCallAttributes } from "../src/observability/tool-call.js";
 
 describe("model generation OTel attributes", () => {
   test("maps model request details to GenAI and Langfuse attributes", () => {
@@ -25,9 +27,35 @@ describe("model generation OTel attributes", () => {
       reasoning_effort: "high",
       stream: false,
     });
-    expect(attrs["langfuse.observation.metadata.phase"]).toBe("semantic_fold");
-    expect(attrs["langfuse.observation.metadata.reason"]).toBe("history_fold");
+    expect(observationMetadata(attrs)).toMatchObject({
+      phase: "semantic_fold",
+      reason: "history_fold",
+    });
     expect(attrs["langfuse.session.id"]).toBe("space:session");
+  });
+
+  test("maps host trace metadata to standard Langfuse trace attributes", () => {
+    const attrs = buildModelGenerationAttributes({
+      phase: "main",
+      model: "deepseek-chat",
+      metadata: {
+        sessionId: "session-1",
+        userId: "user-1",
+        traceName: "magi-agent.chat",
+        spaceId: "space-1",
+        docId: "doc-1",
+        runId: "run-1",
+      },
+    });
+
+    expect(attrs["session.id"]).toBe("session-1");
+    expect(attrs["user.id"]).toBe("user-1");
+    expect(attrs["langfuse.trace.name"]).toBe("magi-agent.chat");
+    expect(observationMetadata(attrs)).toMatchObject({
+      docId: "doc-1",
+      runId: "run-1",
+      spaceId: "space-1",
+    });
   });
 
   test("maps output and token usage to Langfuse attributes", () => {
@@ -55,8 +83,10 @@ describe("model generation OTel attributes", () => {
       thinking: "thinking",
       toolCalls: [],
     });
-    expect(attrs["langfuse.observation.metadata.hasThinking"]).toBe(true);
-    expect(attrs["langfuse.observation.metadata.thinkingChars"]).toBe(8);
+    expect(observationMetadata(attrs)).toMatchObject({
+      hasThinking: true,
+      thinkingChars: 8,
+    });
     expect(JSON.parse(String(attrs["langfuse.observation.usage_details"]))).toEqual({
       prompt: 10,
       completion: 5,
@@ -66,5 +96,73 @@ describe("model generation OTel attributes", () => {
     });
     expect(attrs["gen_ai.usage.input_tokens"]).toBe(10);
     expect(attrs["gen_ai.usage.output_tokens"]).toBe(5);
+    expect(JSON.parse(String(attrs["langfuse.observation.cost_details"]))).toEqual({
+      input: 0.0000004396,
+      output: 0.0000014,
+      total: 0.0000018396,
+    });
+  });
+
+  test("maps tool call details to Langfuse tool observation attributes", () => {
+    const attrs = buildToolCallAttributes({
+      args: { path: "docs/courseware.html" },
+      callId: "call-1",
+      metadata: {
+        operation: "chat",
+        runId: "run-1",
+        sessionId: "session-1",
+        spaceId: "space-1",
+        turn: 2,
+      },
+      output: "file content",
+      toolName: "read_file",
+    });
+
+    expect(attrs["langfuse.observation.type"]).toBe("tool");
+    expect(observationMetadata(attrs)).toMatchObject({
+      callId: "call-1",
+      toolName: "read_file",
+    });
+    expect(JSON.parse(String(attrs["langfuse.observation.input"]))).toEqual({
+      path: "docs/courseware.html",
+    });
+    expect(attrs["langfuse.observation.output"]).toBe("file content");
+    expect(observationMetadata(attrs)).toMatchObject({ runId: "run-1" });
+    expect(attrs["tool.name"]).toBe("read_file");
+    expect(attrs["tool.call.id"]).toBe("call-1");
+  });
+
+  test("maps loop step details to Langfuse span observation attributes", () => {
+    expect(stepObservationName({ iteration: 1, turn: 2 })).toBe("reasonix.step.2.1");
+
+    const attrs = buildStepAttributes({
+      iteration: 1,
+      metadata: {
+        operation: "chat",
+        runId: "run-1",
+        sessionId: "session-1",
+        turn: 2,
+      },
+      output: { completed: false },
+      turn: 2,
+    });
+
+    expect(attrs["langfuse.observation.type"]).toBe("span");
+    expect(observationMetadata(attrs)).toMatchObject({
+      iteration: 1,
+      runId: "run-1",
+      turn: 2,
+    });
+    expect(attrs["reasonix.turn"]).toBe(2);
+    expect(attrs["reasonix.iteration"]).toBe(1);
+    expect(JSON.parse(String(attrs["langfuse.observation.output"]))).toEqual({
+      completed: false,
+    });
   });
 });
+
+function observationMetadata(attrs: Record<string, unknown>): Record<string, unknown> {
+  const metadata = attrs["langfuse.observation.metadata"];
+  expect(typeof metadata).toBe("string");
+  return JSON.parse(String(metadata));
+}
