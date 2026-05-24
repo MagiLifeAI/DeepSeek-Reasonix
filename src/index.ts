@@ -187,6 +187,8 @@ export {
   sessionsDir,
 } from "./memory/session.js";
 export type { SessionInfo } from "./memory/session.js";
+export { FileSessionStorage } from "./memory/session-storage.js";
+export type { SessionStorage } from "./memory/session-storage.js";
 
 export { loadDotenv } from "./env.js";
 

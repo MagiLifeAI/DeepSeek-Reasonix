@@ -13,7 +13,7 @@ export interface ForceSummaryContext {
   client: DeepSeekClient;
   signal: AbortSignal;
   buildMessages: () => ChatMessage[];
-  appendAndPersist: (msg: ChatMessage) => void;
+  appendAndPersist: (msg: ChatMessage) => void | Promise<void>;
   recordStats: (model: string, usage: Usage) => TurnStats;
   sessionName: string | null;
   traceContext?: ChatRequestTrace["context"];
@@ -67,7 +67,7 @@ export async function* forceSummaryAfterIterLimit(
     const annotated = `${reasonPrefix}\n\n${summary}`;
     // Record under the actual model used (flash), so per-turn cost reflects reality.
     const summaryStats = ctx.recordStats(summaryModel, resp.usage ?? new Usage());
-    ctx.appendAndPersist(buildAssistantMessage(summary, [], summaryModel, resp.reasoningContent));
+    await ctx.appendAndPersist(buildAssistantMessage(summary, [], summaryModel, resp.reasoningContent));
     yield {
       turn: ctx.turn,
       role: "assistant_final",

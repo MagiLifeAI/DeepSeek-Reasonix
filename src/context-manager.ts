@@ -6,7 +6,7 @@ import { stripHallucinatedToolMarkup } from "./loop.js";
 import { buildAssistantMessage } from "./loop/messages.js";
 import { DEFAULT_MAX_RESULT_CHARS } from "./mcp/registry.js";
 import type { AppendOnlyLog } from "./memory/runtime.js";
-import { rewriteSession } from "./memory/session.js";
+import type { SessionStorage } from "./memory/session-storage.js";
 import {
   DEEPSEEK_CONTEXT_TOKENS,
   DEFAULT_CONTEXT_TOKENS,
@@ -50,6 +50,7 @@ export interface ContextManagerDeps {
   log: AppendOnlyLog;
   stats: SessionStats;
   sessionName: string | null;
+  sessionStorage?: SessionStorage;
   getAbortSignal: () => AbortSignal;
   getCurrentTurn: () => number;
 }
@@ -358,7 +359,7 @@ export class ContextManager {
   private persistRewrite(messages: ChatMessage[]): void {
     if (!this.deps.sessionName) return;
     try {
-      rewriteSession(this.deps.sessionName, messages);
+      void this.deps.sessionStorage?.rewriteMessages(this.deps.sessionName, messages);
     } catch {
       /* disk full / perms — in-memory mutation still applies */
     }

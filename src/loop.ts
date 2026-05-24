@@ -44,13 +44,8 @@ import { startStepObservation } from "./observability/step.js";
 import { startToolCallObservation } from "./observability/tool-call.js";
 import type { LoopEvent } from "./loop/types.js";
 import { AppendOnlyLog, type ImmutablePrefix, VolatileScratch } from "./memory/runtime.js";
-import {
-  appendSessionMessage,
-  archiveSession,
-  loadSessionMessages,
-  loadSessionMeta,
-  rewriteSession,
-} from "./memory/session.js";
+import { archiveSession } from "./memory/session.js";
+import { FileSessionStorage, type SessionStorage } from "./memory/session-storage.js";
 import { type RepairReport, ToolCallRepair } from "./repair/index.js";
 import { SessionStats, type TurnStats } from "./telemetry/stats.js";
 import { ToolRegistry } from "./tools.js";
@@ -97,6 +92,12 @@ export interface CacheFirstLoopOptions {
   traceMetadata?: ChatRequestTrace["metadata"];
   /** Host-provided active OTel context used as parent for every model request observation. */
   traceContext?: ChatRequestTrace["context"];
+  /** Optional storage backend for persistent session transcript. Defaults to local JSONL files. */
+  sessionStorage?: SessionStorage;
+  /** Preloaded messages for async storage backends. When set, constructor does not read from storage. */
+  initialSessionMessages?: ChatMessage[];
+  /** Preloaded metadata for async storage backends. */
+  initialSessionMeta?: import("./memory/session.js").SessionMeta;
 }
 
 export interface ReconfigurableOptions {
@@ -127,6 +128,7 @@ export class CacheFirstLoop {
   /** One-shot 80% warning latch — cleared by setBudget so a bump re-arms at the new boundary. */
   private _budgetWarned = false;
   sessionName: string | null;
+  readonly sessionStorage: SessionStorage;
 
   hooks: ResolvedHook[];
   hookCwd: string;
@@ -198,6 +200,7 @@ export class CacheFirstLoop {
     this._rebuildSystem = opts.rebuildSystem ?? null;
     this.traceMetadata = opts.traceMetadata;
     this.traceContext = opts.traceContext;
+    this.sessionStorage = opts.sessionStorage ?? new FileSessionStorage();
 
     this._streamPreference = opts.stream ?? true;
     this.stream = this._streamPreference;
@@ -221,7 +224,7 @@ export class CacheFirstLoop {
     // Heal-on-load: oversized tool results would 400 the next call before the user types.
     this.sessionName = opts.session ?? null;
     if (this.sessionName) {
-      const prior = loadSessionMessages(this.sessionName);
+      const prior = opts.initialSessionMessages ?? this.sessionStorage.loadMessages?.(this.sessionName) ?? [];
       const shrunk = healLoadedMessagesByTokens(prior, DEFAULT_MAX_RESULT_TOKENS);
       // Thinking-mode sessions: API 400s if any historical assistant turn lacks reasoning_content.
       const stamped = stampMissingReasoningForThinkingMode(shrunk.messages, this.model);
@@ -234,7 +237,7 @@ export class CacheFirstLoop {
       // Carry forward cumulative cost / turn count so the TUI's session
       // total continues across resumes; otherwise each restart resets to $0.
       if (messages.length > 0) {
-        const meta = loadSessionMeta(this.sessionName);
+        const meta = opts.initialSessionMeta ?? this.sessionStorage.loadMeta?.(this.sessionName) ?? {};
         this.stats.seedCarryover({
           totalCostUsd: meta.totalCostUsd,
           turnCount: meta.turnCount,
@@ -246,7 +249,7 @@ export class CacheFirstLoop {
       if (healedCount > 0) {
         // Persist healed log so the same break isn't re-noticed every restart.
         try {
-          rewriteSession(this.sessionName, messages);
+          void this.sessionStorage.rewriteMessages(this.sessionName, messages);
         } catch {
           /* disk full / perms — skip, in-memory heal still applies */
         }
@@ -263,6 +266,7 @@ export class CacheFirstLoop {
       log: this.log,
       stats: this.stats,
       sessionName: this.sessionName,
+      sessionStorage: this.sessionStorage,
       getAbortSignal: () => this._turnAbort.signal,
       getCurrentTurn: () => this._turn,
     });
@@ -278,11 +282,11 @@ export class CacheFirstLoop {
     return this.context.fold(this.model, opts);
   }
 
-  appendAndPersist(message: ChatMessage): void {
+  async appendAndPersist(message: ChatMessage): Promise<void> {
     this.log.append(message);
     if (this.sessionName) {
       try {
-        appendSessionMessage(this.sessionName, message);
+        await this.sessionStorage.appendMessage(this.sessionName, message);
       } catch {
         /* disk full or permission denied shouldn't kill the chat */
       }
@@ -290,7 +294,7 @@ export class CacheFirstLoop {
   }
 
   /** Swap the just-appended assistant entry — used by self-correction to restore the original tool_calls without dropping reasoning_content. */
-  private replaceTailAssistantMessage(message: ChatMessage): void {
+  private async replaceTailAssistantMessage(message: ChatMessage): Promise<void> {
     const entries = this.log.entries;
     const tail = entries[entries.length - 1];
     if (!tail || tail.role !== "assistant") return;
@@ -299,7 +303,7 @@ export class CacheFirstLoop {
     this.log.compactInPlace(kept);
     if (this.sessionName) {
       try {
-        rewriteSession(this.sessionName, kept);
+        await this.sessionStorage.rewriteMessages(this.sessionName, kept);
       } catch {
         /* disk issue shouldn't block the in-memory swap */
       }
@@ -314,7 +318,7 @@ export class CacheFirstLoop {
     if (this.sessionName) {
       try {
         archived = archiveSession(this.sessionName);
-        if (archived === null) rewriteSession(this.sessionName, []);
+        if (archived === null) void this.sessionStorage.rewriteMessages(this.sessionName, []);
       } catch {
         /* disk issue shouldn't block the in-memory clear */
       }
@@ -342,7 +346,7 @@ export class CacheFirstLoop {
     if (this.sessionName) {
       try {
         archived = archiveSession(this.sessionName);
-        if (archived === null) rewriteSession(this.sessionName, []);
+        if (archived === null) void this.sessionStorage.rewriteMessages(this.sessionName, []);
       } catch {
         /* disk issue shouldn't block the in-memory swap */
       }
@@ -541,7 +545,7 @@ export class CacheFirstLoop {
     this.log.compactInPlace(healed.messages);
     if (this.sessionName) {
       try {
-        rewriteSession(this.sessionName, healed.messages);
+        void this.sessionStorage.rewriteMessages(this.sessionName, healed.messages);
       } catch {
         /* disk issue shouldn't block the in-memory heal */
       }
@@ -570,7 +574,7 @@ export class CacheFirstLoop {
     this.log.compactInPlace(preserved);
     if (this.sessionName) {
       try {
-        rewriteSession(this.sessionName, preserved);
+        void this.sessionStorage.rewriteMessages(this.sessionName, preserved);
       } catch {
         /* disk-full / perms — in-memory compaction still applies */
       }
@@ -598,7 +602,7 @@ export class CacheFirstLoop {
     this.log.compactInPlace(preserved);
     if (this.sessionName) {
       try {
-        rewriteSession(this.sessionName, preserved);
+        void this.sessionStorage.rewriteMessages(this.sessionName, preserved);
       } catch {
         /* disk-full / perms — in-memory compaction still applies */
       }
@@ -698,7 +702,7 @@ export class CacheFirstLoop {
     // first round-trip still leaves the message in the log; the user can
     // /retry without re-typing.
     if (userInput !== null) {
-      this.appendAndPersist({ role: "user", content: userInput });
+      await this.appendAndPersist({ role: "user", content: userInput });
     }
     let pendingUser: string | null = null;
     const toolSpecs = this.prefix.tools();
@@ -731,7 +735,7 @@ export class CacheFirstLoop {
         // every assistant message, so we attach an empty-string
         // placeholder to satisfy the validator without inventing
         // reasoning we don't have. V3 gets a plain message as before.
-        this.appendAndPersist(buildSyntheticAssistantMessage(stoppedMsg, this.model));
+        await this.appendAndPersist(buildSyntheticAssistantMessage(stoppedMsg, this.model));
         yield {
           turn: this._turn,
           role: "assistant_final",
@@ -780,7 +784,7 @@ export class CacheFirstLoop {
         const steer = this._steer;
         this._steer = null;
         this._steerConsumed = true;
-        this.appendAndPersist({ role: "user", content: steer });
+        await this.appendAndPersist({ role: "user", content: steer });
         messages = this.buildMessages(pendingUser);
         // Treat the steer as a fresh user utterance — reset pendingUser
         // since it's already in the log now.
@@ -1089,7 +1093,7 @@ export class CacheFirstLoop {
         assistantContent || null,
       );
 
-      this.appendAndPersist(
+      await this.appendAndPersist(
         buildAssistantMessage(
           assistantContent,
           repairedCalls,
@@ -1115,7 +1119,7 @@ export class CacheFirstLoop {
       // self-correct before the loud-warning path takes over.
       if (allSuppressed && !this._turnSelfCorrected) {
         this._turnSelfCorrected = true;
-        this.replaceTailAssistantMessage(
+        await this.replaceTailAssistantMessage(
           buildAssistantMessage(
             assistantContent,
             toolCalls,
@@ -1124,7 +1128,7 @@ export class CacheFirstLoop {
           ),
         );
         for (const call of toolCalls) {
-          this.appendAndPersist({
+          await this.appendAndPersist({
             role: "tool",
             tool_call_id: call.id ?? "",
             name: call.function?.name ?? "",
@@ -1292,7 +1296,7 @@ export class CacheFirstLoop {
           for (const w of preWarnings) yield w;
           for (const w of postWarnings) yield w;
 
-          this.appendAndPersist({
+          await this.appendAndPersist({
             role: "tool",
             tool_call_id: call.id ?? "",
             name,
