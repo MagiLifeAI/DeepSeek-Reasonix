@@ -161,14 +161,16 @@ export class DeepSeekClient {
     if (opts.temperature !== undefined) payload.temperature = opts.temperature;
     if (opts.maxTokens !== undefined) payload.max_tokens = opts.maxTokens;
     if (opts.responseFormat) payload.response_format = opts.responseFormat;
-    // V4 thinking-mode toggle: lives under `extra_body.thinking.type` per
-    // DeepSeek's docs. Docs also note that in thinking mode `temperature`,
+    // V4 thinking-mode toggle: DeepSeek REST expects top-level
+    // `thinking.type`. `extra_body` is only an OpenAI SDK escape hatch and
+    // would be ignored when we call DeepSeek directly via fetch.
+    // Docs also note that in thinking mode `temperature`,
     // `top_p`, `presence_penalty`, `frequency_penalty` are silently
     // ignored — we don't strip them here because the server's explicit
     // "setting won't report an error" contract means leaving them in is
     // safe and keeps the request payload diffable against OpenAI tooling.
     if (opts.thinking && !this._isAzureEndpoint()) {
-      payload.extra_body = { thinking: { type: opts.thinking } };
+      payload.thinking = { type: opts.thinking };
     }
     if (opts.reasoningEffort) {
       payload.reasoning_effort = opts.reasoningEffort;
@@ -177,7 +179,7 @@ export class DeepSeekClient {
   }
 
   /** Azure OpenAI-compatible endpoints do not accept DeepSeek's proprietary
-   *  `extra_body.thinking` field (they reject the request with 400).  We still
+   *  `thinking` field (they reject the request with 400).  We still
    *  send `reasoning_effort`, which Azure *does* support. */
   private _isAzureEndpoint(): boolean {
     try {

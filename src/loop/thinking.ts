@@ -5,7 +5,7 @@ export function isThinkingModeModel(model: string): boolean {
   return false;
 }
 
-/** Pins extra_body.thinking.type; `undefined` lets third-party endpoints skip the field. */
+/** Pins thinking.type; `undefined` lets third-party endpoints skip the field. */
 export function thinkingModeForModel(model: string): "enabled" | "disabled" | undefined {
   if (model === "deepseek-chat") return "disabled";
   if (model.includes("reasoner")) return "enabled";

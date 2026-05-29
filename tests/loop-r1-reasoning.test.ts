@@ -57,13 +57,13 @@ function capturingFetch(responses: FakeResponseShape[]): {
   fetch: typeof fetch;
   bodies: Array<{
     messages: ChatMessage[];
-    extra_body?: { thinking?: { type?: string } };
+    thinking?: { type?: string };
     reasoning_effort?: string;
   }>;
 } {
   const bodies: Array<{
     messages: ChatMessage[];
-    extra_body?: { thinking?: { type?: string } };
+    thinking?: { type?: string };
     reasoning_effort?: string;
   }> = [];
   let i = 0;
@@ -71,7 +71,7 @@ function capturingFetch(responses: FakeResponseShape[]): {
     const body = init?.body ? JSON.parse(init.body) : {};
     bodies.push({
       messages: body.messages,
-      extra_body: body.extra_body,
+      thinking: body.thinking,
       reasoning_effort: body.reasoning_effort,
     });
     const resp = responses[i++] ?? responses[responses.length - 1]!;
@@ -324,7 +324,7 @@ describe("R1 reasoning_content round-trip", () => {
     for await (const _ev of loop.step("hello")) {
       /* drain */
     }
-    expect(bodies[0]!.extra_body?.thinking?.type).toBe("enabled");
+    expect(bodies[0]!.thinking?.type).toBe("enabled");
     expect(bodies[0]!.reasoning_effort).toBe("max");
   });
 
@@ -340,7 +340,7 @@ describe("R1 reasoning_content round-trip", () => {
     for await (const _ev of loop.step("hello")) {
       /* drain */
     }
-    expect(bodies[0]!.extra_body?.thinking?.type).toBe("disabled");
+    expect(bodies[0]!.thinking?.type).toBe("disabled");
     expect(bodies[0]!.reasoning_effort).toBe("max");
   });
 
@@ -356,13 +356,13 @@ describe("R1 reasoning_content round-trip", () => {
     for await (const _ev of loop.step("hello")) {
       /* drain */
     }
-    expect(bodies[0]!.extra_body).toBeUndefined();
+    expect(bodies[0]!.thinking).toBeUndefined();
     // reasoning_effort is always set — it's a benign field for models
     // that don't know it (OpenAI just ignores unknown top-level fields).
     expect(bodies[0]!.reasoning_effort).toBe("max");
   });
 
-  it("skips extra_body for Azure endpoints (issue #1299)", async () => {
+  it("skips thinking for Azure endpoints (issue #1299)", async () => {
     const { fetch: fakeFetch, bodies } = capturingFetch([{ content: "done" }]);
     const client = new DeepSeekClient({
       apiKey: "sk-test",
@@ -378,7 +378,7 @@ describe("R1 reasoning_content round-trip", () => {
     for await (const _ev of loop.step("hello")) {
       /* drain */
     }
-    expect(bodies[0]!.extra_body).toBeUndefined();
+    expect(bodies[0]!.thinking).toBeUndefined();
     expect(bodies[0]!.reasoning_effort).toBe("max");
   });
 });

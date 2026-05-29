@@ -1,4 +1,10 @@
-import { type Attributes, type Context, type Span, SpanStatusCode, trace } from "@opentelemetry/api";
+import {
+  type Attributes,
+  type Context,
+  type Span,
+  SpanStatusCode,
+  trace,
+} from "@opentelemetry/api";
 import { pricingFor } from "../telemetry/stats.js";
 import { buildLangfuseObservationMetadata } from "./langfuse.js";
 
@@ -113,6 +119,10 @@ export function buildModelGenerationAttributes(args: ModelGenerationAttributesIn
     if (typeof usage.prompt === "number") attrs["gen_ai.usage.input_tokens"] = usage.prompt;
     if (typeof usage.completion === "number")
       attrs["gen_ai.usage.output_tokens"] = usage.completion;
+    attrs["reasonix.usage.prompt_cache_hit_tokens"] = usage.prompt_cache_hit;
+    attrs["reasonix.usage.prompt_cache_miss_tokens"] = usage.prompt_cache_miss;
+    attrs["reasonix.usage.prompt_cache_hit_ratio"] = usage.prompt_cache_hit_ratio;
+    metadata.promptCacheHitRatio = usage.prompt_cache_hit_ratio;
   }
   const cost = costDetails(args.model, args.usage);
   if (cost) {
@@ -163,13 +173,22 @@ function roundCost(value: number): number {
 
 function usageDetails(usage: ModelGenerationUsage | null | undefined) {
   if (!usage) return null;
+  const promptCacheHit = usage.promptCacheHitTokens ?? 0;
+  const promptCacheMiss = usage.promptCacheMissTokens ?? 0;
+  const promptCacheTotal = promptCacheHit + promptCacheMiss;
   return {
     prompt: usage.promptTokens ?? 0,
     completion: usage.completionTokens ?? 0,
     total: usage.totalTokens ?? 0,
-    prompt_cache_hit: usage.promptCacheHitTokens ?? 0,
-    prompt_cache_miss: usage.promptCacheMissTokens ?? 0,
+    prompt_cache_hit: promptCacheHit,
+    prompt_cache_miss: promptCacheMiss,
+    prompt_cache_hit_ratio:
+      promptCacheTotal > 0 ? roundRatio(promptCacheHit / promptCacheTotal) : 0,
   };
+}
+
+function roundRatio(value: number): number {
+  return Math.round(value * 1_000_000) / 1_000_000;
 }
 
 function jsonAttribute(value: unknown): string | undefined {

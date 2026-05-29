@@ -85,6 +85,7 @@ describe("model generation OTel attributes", () => {
     });
     expect(observationMetadata(attrs)).toMatchObject({
       hasThinking: true,
+      promptCacheHitRatio: 0.7,
       thinkingChars: 8,
     });
     expect(JSON.parse(String(attrs["langfuse.observation.usage_details"]))).toEqual({
@@ -93,9 +94,13 @@ describe("model generation OTel attributes", () => {
       total: 15,
       prompt_cache_hit: 7,
       prompt_cache_miss: 3,
+      prompt_cache_hit_ratio: 0.7,
     });
     expect(attrs["gen_ai.usage.input_tokens"]).toBe(10);
     expect(attrs["gen_ai.usage.output_tokens"]).toBe(5);
+    expect(attrs["reasonix.usage.prompt_cache_hit_tokens"]).toBe(7);
+    expect(attrs["reasonix.usage.prompt_cache_miss_tokens"]).toBe(3);
+    expect(attrs["reasonix.usage.prompt_cache_hit_ratio"]).toBe(0.7);
     expect(JSON.parse(String(attrs["langfuse.observation.cost_details"]))).toEqual({
       input: 0.0000004396,
       output: 0.0000014,
