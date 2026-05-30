@@ -1,6 +1,6 @@
 export type LangfuseObservationMetadata = Record<
   string,
-  string | number | boolean | undefined
+  unknown
 >;
 
 export function buildLangfuseObservationMetadata(

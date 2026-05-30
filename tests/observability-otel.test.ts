@@ -137,6 +137,53 @@ describe("model generation OTel attributes", () => {
     expect(attrs["tool.call.id"]).toBe("call-1");
   });
 
+  test("marks ok:false tool results as Langfuse errors with structured diagnostics", () => {
+    const attrs = buildToolCallAttributes({
+      callId: "call-2",
+      metadata: {
+        operation: "chat",
+        runId: "run-2",
+        sessionId: "session-2",
+      },
+      output: JSON.stringify({
+        ok: false,
+        errors: [
+          {
+            code: "unit_student_markdown_id_mismatch",
+            target: "unit_student.md",
+            message: "unit_student.md 里的 docId 和当前会话 docId 不一致。",
+          },
+          {
+            code: "mideo_compile_failed",
+            target: "mideos/lesson.tsx",
+            message: "metadata 类型不匹配。",
+          },
+        ],
+      }),
+      toolName: "publish_unit_student",
+    });
+
+    expect(attrs["langfuse.observation.level"]).toBe("ERROR");
+    expect(attrs["langfuse.observation.status_message"]).toBe(
+      "[unit_student_markdown_id_mismatch] unit_student.md 里的 docId 和当前会话 docId 不一致。",
+    );
+    expect(observationMetadata(attrs)).toMatchObject({
+      toolErrorCount: 2,
+      toolErrors: [
+        {
+          code: "unit_student_markdown_id_mismatch",
+          target: "unit_student.md",
+          message: "unit_student.md 里的 docId 和当前会话 docId 不一致。",
+        },
+        {
+          code: "mideo_compile_failed",
+          target: "mideos/lesson.tsx",
+          message: "metadata 类型不匹配。",
+        },
+      ],
+    });
+  });
+
   test("maps loop step details to Langfuse span observation attributes", () => {
     expect(stepObservationName({ iteration: 1, turn: 2 })).toBe("reasonix.step.2.1");
 
