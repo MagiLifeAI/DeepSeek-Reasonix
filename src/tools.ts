@@ -28,6 +28,8 @@ export interface ToolDefinition<A = any, R = any> {
   parallelSafe?: boolean;
   /** Excluded from repeat-loop storm accounting; use only for cheap, state-inspection tools. */
   stormExempt?: boolean;
+  /** Return must be passed through whole; intended only for hard rule/reference tools. */
+  unboundedResult?: boolean;
   fn: (args: A, ctx?: ToolCallContext) => R | Promise<R>;
 }
 
@@ -295,10 +297,10 @@ export class ToolRegistry {
       // and `maxResultChars` (legacy). If both are set, apply both and
       // the tighter one wins; char-only callers keep their old behavior.
       let clipped = str;
-      if (opts.maxResultTokens !== undefined) {
+      if (!tool.unboundedResult && opts.maxResultTokens !== undefined) {
         clipped = truncateForModelByTokens(clipped, opts.maxResultTokens);
       }
-      if (opts.maxResultChars !== undefined) {
+      if (!tool.unboundedResult && opts.maxResultChars !== undefined) {
         clipped = truncateForModel(clipped, opts.maxResultChars);
       }
       finalResult = clipped;

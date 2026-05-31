@@ -182,6 +182,22 @@ describe("ToolRegistry", () => {
     expect(out).toMatch(/truncated/);
   });
 
+  it("passes unbounded results through even when result limits are set", async () => {
+    const reg = new ToolRegistry();
+    const big = "x".repeat(50_000);
+    reg.register({
+      name: "rules",
+      parameters: { type: "object", properties: {} },
+      unboundedResult: true,
+      fn: () => big,
+    });
+    const out = await reg.dispatch("rules", "{}", {
+      maxResultChars: 1000,
+      maxResultTokens: 1000,
+    });
+    expect(out).toBe(big);
+  });
+
   it("passes results through unchanged when maxResultChars is absent", async () => {
     const reg = new ToolRegistry();
     const big = "x".repeat(50_000);
